@@ -36,7 +36,7 @@ router.get('/', async (req: Request, res: Response, next: NextFunction) => {
     let query = `
       SELECT 
         h.id, h.name, h.hair_type, h.maintenance_level, h.image_url, h.description, h.is_active,
-        (SELECT GROUP_CONCAT(fs.shape_name SEPARATOR ',') 
+        (SELECT STRING_AGG(fs.shape_name, ',') 
          FROM hairstyle_face_shapes hfs 
          JOIN face_shapes fs ON fs.id = hfs.face_shape_id 
          WHERE hfs.hairstyle_id = h.id) as face_shapes
@@ -115,11 +115,11 @@ router.get('/:id', async (req: Request, res: Response, next: NextFunction) => {
     const { id } = req.params;
     const [rows] = await dbPool.query<RowDataPacket[]>(
       `SELECT h.id, h.name, h.hair_type, h.maintenance_level, h.image_url, h.description, h.is_active,
-              GROUP_CONCAT(fs.shape_name SEPARATOR ',') as face_shapes
+              STRING_AGG(fs.shape_name, ',') as face_shapes
        FROM hairstyles h
        LEFT JOIN hairstyle_face_shapes hfs ON hfs.hairstyle_id = h.id
        LEFT JOIN face_shapes fs ON fs.id = hfs.face_shape_id
-       WHERE h.id = ? OR LOWER(REPLACE(h.name, " ", "-")) = LOWER(?) OR h.name LIKE ?
+       WHERE h.id = ? OR LOWER(REPLACE(h.name, ' ', '-')) = LOWER(?) OR h.name LIKE ?
        GROUP BY h.id
        LIMIT 1`,
       [id, id, `%${id.replace(/-/g, ' ')}%`]
@@ -202,7 +202,7 @@ router.post('/', async (req: Request, res: Response, next: NextFunction) => {
     await dbPool.query(
       `INSERT INTO hairstyles (id, name, hair_type, maintenance_level, image_url, description, is_active)
        VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      [hairstyleId, name, hairType, maintenanceLevel, imageUrl, description || null, isAiActive ? 1 : 0]
+      [hairstyleId, name, hairType, maintenanceLevel, imageUrl, description || null, Boolean(isAiActive)]
     );
 
     // Map face shapes
@@ -210,7 +210,7 @@ router.post('/', async (req: Request, res: Response, next: NextFunction) => {
       const [fs] = await dbPool.query<RowDataPacket[]>('SELECT id FROM face_shapes WHERE shape_name = ?', [shapeName]);
       if (fs.length > 0) {
         await dbPool.query(
-          'INSERT IGNORE INTO hairstyle_face_shapes (hairstyle_id, face_shape_id) VALUES (?, ?)',
+          'INSERT INTO hairstyle_face_shapes (hairstyle_id, face_shape_id) VALUES (?, ?) ON CONFLICT DO NOTHING',
           [hairstyleId, fs[0].id]
         );
       }
@@ -262,7 +262,7 @@ router.put('/:id', async (req: Request, res: Response, next: NextFunction) => {
     const { name, hairType, maintenanceLevel, description, isAiActive } = req.body;
 
     const [find] = await dbPool.query<RowDataPacket[]>(
-      'SELECT id FROM hairstyles WHERE id = ? OR LOWER(REPLACE(name, " ", "-")) = LOWER(?) OR name LIKE ?',
+      'SELECT id FROM hairstyles WHERE id = ? OR LOWER(REPLACE(name, \' \', \'-\')) = LOWER(?) OR name LIKE ?',
       [id, id, `%${id.replace(/-/g, ' ')}%`]
     );
     if (find.length === 0) return res.status(404).json({ success: false, message: 'Model rambut tidak ditemukan' });
@@ -281,7 +281,7 @@ router.put('/:id', async (req: Request, res: Response, next: NextFunction) => {
         hairType,
         maintenanceLevel !== undefined ? Number(maintenanceLevel) : null,
         description,
-        typeof isAiActive === 'boolean' ? (isAiActive ? 1 : 0) : null,
+        typeof isAiActive === 'boolean' ? isAiActive : null,
         actualId,
       ]
     );
@@ -313,7 +313,7 @@ router.delete('/:id', async (req: Request, res: Response, next: NextFunction) =>
   try {
     const { id } = req.params;
     const [find] = await dbPool.query<RowDataPacket[]>(
-      'SELECT id, name FROM hairstyles WHERE id = ? OR LOWER(REPLACE(name, " ", "-")) = LOWER(?) OR name LIKE ?',
+      'SELECT id, name FROM hairstyles WHERE id = ? OR LOWER(REPLACE(name, \' \', \'-\')) = LOWER(?) OR name LIKE ?',
       [id, id, `%${id.replace(/-/g, ' ')}%`]
     );
     if (find.length === 0) return res.status(404).json({ success: false, message: 'Model rambut tidak ditemukan' });

@@ -622,9 +622,9 @@ ON CONFLICT (id) DO UPDATE SET tier_name = EXCLUDED.tier_name;
 
 INSERT INTO users (id, email, password_hash, role) VALUES
 ('u0000000-0000-0000-0000-000000000001', 'owner@trim.id', '$2b$10$2htLOxZmo9KRzb7tynkvv.JgZQ8WkFGPrx5fLhGWpmNx3Zkb4SqlS', 'owner'),
-('u0000000-0000-0000-0000-000000000002', 'dimas@trim.id', '$2b$10$2htLOxZmo9KRzb7tynkvv.JgZQ8WkFGPrx5fLhGWpmNx3Zkb4SqlS', 'admin'),
-('u0000000-0000-0000-0000-000000000003', 'raka@trim.id', '$2b$10$2htLOxZmo9KRzb7tynkvv.JgZQ8WkFGPrx5fLhGWpmNx3Zkb4SqlS', 'barber'),
-('u0000000-0000-0000-0000-000000000004', 'alya@trim.id', '$2b$10$2htLOxZmo9KRzb7tynkvv.JgZQ8WkFGPrx5fLhGWpmNx3Zkb4SqlS', 'customer')
+('u0000000-0000-0000-0000-000000000002', 'admin@trim.id', '$2b$10$2htLOxZmo9KRzb7tynkvv.JgZQ8WkFGPrx5fLhGWpmNx3Zkb4SqlS', 'admin'),
+('u0000000-0000-0000-0000-000000000003', 'barber@trim.id', '$2b$10$2htLOxZmo9KRzb7tynkvv.JgZQ8WkFGPrx5fLhGWpmNx3Zkb4SqlS', 'barber'),
+('u0000000-0000-0000-0000-000000000004', 'user@trim.id', '$2b$10$2htLOxZmo9KRzb7tynkvv.JgZQ8WkFGPrx5fLhGWpmNx3Zkb4SqlS', 'customer')
 ON CONFLICT (id) DO UPDATE SET email = EXCLUDED.email, password_hash = EXCLUDED.password_hash;
 
 INSERT INTO barbers (id, user_id, full_name, phone_number, specialty, experience_years, is_active, average_rating, total_reviews) VALUES

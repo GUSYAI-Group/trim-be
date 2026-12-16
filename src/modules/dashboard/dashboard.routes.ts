@@ -44,7 +44,7 @@ router.get('/stats', async (_req: Request, res: Response, next: NextFunction) =>
     let activeBarbersCount = 0;
     try {
       const [barberCountRows] = await dbPool.query<RowDataPacket[]>(
-        'SELECT COUNT(*) as active_barbers_count FROM barbers WHERE is_active = 1'
+        'SELECT COUNT(*) as active_barbers_count FROM barbers WHERE is_active = TRUE'
       );
       activeBarbersCount = Number(barberCountRows[0]?.active_barbers_count || 0);
 
@@ -183,7 +183,7 @@ router.get('/stats', async (_req: Request, res: Response, next: NextFunction) =>
            FROM barbers b
            LEFT JOIN bookings bk ON bk.barber_id = b.id AND bk.status = 'completed'
            LEFT JOIN payments p ON p.booking_id = bk.id AND p.status = 'paid'
-           WHERE b.is_active = 1
+           WHERE b.is_active = TRUE
            GROUP BY b.id, b.full_name, b.specialty, b.average_rating
            ORDER BY total_completed_services DESC, b.average_rating DESC
            LIMIT 5`
@@ -218,7 +218,7 @@ router.get('/stats', async (_req: Request, res: Response, next: NextFunction) =>
       const [saFallback] = await dbPool.query<RowDataPacket[]>(
         `SELECT id, name, stock_quantity as current_stock, minimum_stock_alert 
          FROM products 
-         WHERE stock_quantity <= minimum_stock_alert AND is_active = 1 
+         WHERE stock_quantity <= minimum_stock_alert AND is_active = TRUE 
          LIMIT 5`
       );
       stockAlerts = saFallback;

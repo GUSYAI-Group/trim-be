@@ -63,8 +63,8 @@ router.get('/', async (req: Request, res: Response, next: NextFunction) => {
     }
 
     if (activeStatus && typeof activeStatus === 'string' && !['Semua', 'all'].includes(activeStatus)) {
-      if (activeStatus.toLowerCase() === 'aktif') query += ` AND is_active = 1`;
-      else if (activeStatus.toLowerCase() === 'nonaktif') query += ` AND is_active = 0`;
+      if (activeStatus.toLowerCase() === 'aktif') query += ` AND is_active = TRUE`;
+      else if (activeStatus.toLowerCase() === 'nonaktif') query += ` AND is_active = FALSE`;
     }
 
     if (stockStatus && typeof stockStatus === 'string' && !['Semua', 'all'].includes(stockStatus)) {
@@ -113,7 +113,7 @@ router.get('/', async (req: Request, res: Response, next: NextFunction) => {
     const [counts] = await dbPool.query<RowDataPacket[]>(`
       SELECT 
         COUNT(*) as total,
-        SUM(CASE WHEN is_active = 1 THEN 1 ELSE 0 END) as active,
+        SUM(CASE WHEN is_active = TRUE THEN 1 ELSE 0 END) as active,
         SUM(CASE WHEN stock_quantity = 0 THEN 1 ELSE 0 END) as habis,
         SUM(CASE WHEN stock_quantity > 0 AND stock_quantity <= minimum_stock_alert THEN 1 ELSE 0 END) as menipis,
         SUM(CASE WHEN stock_quantity > minimum_stock_alert THEN 1 ELSE 0 END) as aman
@@ -182,7 +182,7 @@ router.post('/', authenticate, authorize('owner', 'admin'), async (req: Request,
     await dbPool.query(
       `INSERT INTO products (id, name, category, unit_price, stock_quantity, minimum_stock_alert, is_active)
        VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      [productId, name, category, price, stock, minStock, isActive ? 1 : 0]
+      [productId, name, category, price, stock, minStock, Boolean(isActive)]
     );
 
     return sendSuccess(res, { id: productId, name }, 'Produk berhasil ditambahkan', 201);
@@ -217,7 +217,7 @@ router.get('/:id', async (req: Request, res: Response, next: NextFunction) => {
       `SELECT id, name, category, stock_quantity as stock, minimum_stock_alert as minStock,
               unit_price as price, is_active, created_at, updated_at
        FROM products
-       WHERE id = ? OR id LIKE ? OR LOWER(REPLACE(name, " ", "-")) = LOWER(?)
+       WHERE id = ? OR id LIKE ? OR LOWER(REPLACE(name, ' ', '-')) = LOWER(?)
        LIMIT 1`,
       [id, `%${id.replace(/^PRD-/i, '')}%`, id]
     );
@@ -297,7 +297,7 @@ router.put('/:id', authenticate, authorize('owner', 'admin'), async (req: Reques
     const { name, category, price, stock, minStock, isActive } = req.body;
 
     const [findRows] = await dbPool.query<RowDataPacket[]>(
-      'SELECT id FROM products WHERE id = ? OR id LIKE ? OR LOWER(REPLACE(name, " ", "-")) = LOWER(?)',
+      'SELECT id FROM products WHERE id = ? OR id LIKE ? OR LOWER(REPLACE(name, \' \', \'-\')) = LOWER(?)',
       [id, `%${id.replace(/^PRD-/i, '')}%`, id]
     );
     if (findRows.length === 0) throw new AppError('Produk tidak ditemukan', 404);
@@ -318,7 +318,7 @@ router.put('/:id', authenticate, authorize('owner', 'admin'), async (req: Reques
         price !== undefined ? Number(price) : null,
         stock !== undefined ? Number(stock) : null,
         minStock !== undefined ? Number(minStock) : null,
-        typeof isActive === 'boolean' ? (isActive ? 1 : 0) : null,
+        typeof isActive === 'boolean' ? isActive : null,
         actualId,
       ]
     );
@@ -364,13 +364,13 @@ router.patch('/:id/status', authenticate, authorize('owner', 'admin'), async (re
     const { isActive } = req.body;
 
     const [findRows] = await dbPool.query<RowDataPacket[]>(
-      'SELECT id, is_active FROM products WHERE id = ? OR id LIKE ? OR LOWER(REPLACE(name, " ", "-")) = LOWER(?)',
+      'SELECT id, is_active FROM products WHERE id = ? OR id LIKE ? OR LOWER(REPLACE(name, \' \', \'-\')) = LOWER(?)',
       [id, `%${id.replace(/^PRD-/i, '')}%`, id]
     );
     if (findRows.length === 0) throw new AppError('Produk tidak ditemukan', 404);
     const actualId = findRows[0].id;
 
-    const nextState = typeof isActive === 'boolean' ? (isActive ? 1 : 0) : findRows[0].is_active === 1 ? 0 : 1;
+    const nextState = typeof isActive === 'boolean' ? isActive : !Boolean(findRows[0].is_active);
     await dbPool.query('UPDATE products SET is_active = ? WHERE id = ?', [nextState, actualId]);
 
     return sendSuccess(res, { id: actualId, isActive: Boolean(nextState) }, 'Status produk berhasil diperbarui');
@@ -404,7 +404,7 @@ router.delete('/:id', authenticate, authorize('owner', 'admin'), async (req: Req
   try {
     const { id } = req.params;
     const [findRows] = await dbPool.query<RowDataPacket[]>(
-      'SELECT id, name FROM products WHERE id = ? OR id LIKE ? OR LOWER(REPLACE(name, " ", "-")) = LOWER(?)',
+      'SELECT id, name FROM products WHERE id = ? OR id LIKE ? OR LOWER(REPLACE(name, \' \', \'-\')) = LOWER(?)',
       [id, `%${id.replace(/^PRD-/i, '')}%`, id]
     );
     if (findRows.length === 0) throw new AppError('Produk tidak ditemukan', 404);
@@ -414,8 +414,8 @@ router.delete('/:id', authenticate, authorize('owner', 'admin'), async (req: Req
       await dbPool.query('DELETE FROM products WHERE id = ?', [actualId]);
       return sendSuccess(res, { id: actualId }, `Produk "${findRows[0].name}" berhasil dihapus`);
     } catch (_err) {
-      await dbPool.query('UPDATE products SET is_active = 0 WHERE id = ?', [actualId]);
-      return sendSuccess(res, { id: actualId, is_active: 0 }, `Produk memiliki riwayat transaksi, status diubah menjadi Nonaktif`);
+      await dbPool.query('UPDATE products SET is_active = FALSE WHERE id = ?', [actualId]);
+      return sendSuccess(res, { id: actualId, is_active: false }, `Produk memiliki riwayat transaksi, status diubah menjadi Nonaktif`);
     }
   } catch (error) {
     next(error);

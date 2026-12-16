@@ -63,8 +63,8 @@ router.get('/', async (req: Request, res: Response, next: NextFunction) => {
     try {
       const [stats] = await dbPool.query<RowDataPacket[]>(`
         SELECT 
-          (SELECT COUNT(*) FROM services WHERE is_active = 1) as activeCount,
-          (SELECT ROUND(COALESCE(AVG(duration_minutes), 0)) FROM services WHERE is_active = 1) as avgDuration
+          (SELECT COUNT(*) FROM services WHERE is_active = TRUE) as activeCount,
+          (SELECT ROUND(COALESCE(AVG(duration_minutes), 0)) FROM services WHERE is_active = TRUE) as avgDuration
       `);
       activeCount = Number(stats[0]?.activeCount || 0);
       avgDuration = Number(stats[0]?.avgDuration || 0);
@@ -203,7 +203,7 @@ router.post('/', authenticate, authorize('owner', 'admin'), async (req: Request,
     await dbPool.query(
       `INSERT INTO services (id, name, category, duration_minutes, price, is_active)
        VALUES (?, ?, ?, ?, ?, ?)`,
-      [serviceId, name, category, duration, price, isActive ? 1 : 0]
+      [serviceId, name, category, duration, price, Boolean(isActive)]
     );
 
     return sendSuccess(res, { id: serviceId, name, price }, 'Layanan berhasil dibuat', 201);
@@ -262,7 +262,7 @@ router.put('/:id', authenticate, authorize('owner', 'admin'), async (req: Reques
            price = COALESCE(?, price),
            is_active = COALESCE(?, is_active)
        WHERE id = ?`,
-      [name, category, duration, price, typeof isActive === 'boolean' ? (isActive ? 1 : 0) : null, id]
+      [name, category, duration, price, typeof isActive === 'boolean' ? isActive : null, id]
     );
 
     if (resHeader.affectedRows === 0) throw new AppError('Layanan tidak ditemukan', 404);
@@ -301,8 +301,8 @@ router.delete('/:id', authenticate, authorize('owner', 'admin'), async (req: Req
       await dbPool.query('DELETE FROM services WHERE id = ?', [id]);
       return sendSuccess(res, { id }, `Layanan "${services[0].name}" berhasil dihapus`);
     } catch (_err) {
-      await dbPool.query('UPDATE services SET is_active = 0 WHERE id = ?', [id]);
-      return sendSuccess(res, { id, is_active: 0 }, `Layanan terkait dengan riwayat booking, status diubah menjadi Nonaktif`);
+      await dbPool.query('UPDATE services SET is_active = FALSE WHERE id = ?', [id]);
+      return sendSuccess(res, { id, is_active: false }, `Layanan terkait dengan riwayat booking, status diubah menjadi Nonaktif`);
     }
   } catch (error) {
     next(error);

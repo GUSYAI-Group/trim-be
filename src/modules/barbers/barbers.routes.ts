@@ -63,9 +63,9 @@ router.get('/', async (req: Request, res: Response, next: NextFunction) => {
 
     if (status && typeof status === 'string' && status !== 'Semua') {
       if (status.toLowerCase() === 'aktif') {
-        query += ` AND b.is_active = 1`;
+        query += ` AND b.is_active = TRUE`;
       } else if (status.toLowerCase() === 'nonaktif') {
-        query += ` AND b.is_active = 0`;
+        query += ` AND b.is_active = FALSE`;
       }
     }
 
@@ -76,8 +76,8 @@ router.get('/', async (req: Request, res: Response, next: NextFunction) => {
     const [counts] = await dbPool.query<RowDataPacket[]>(`
       SELECT 
         COUNT(*) as total,
-        SUM(CASE WHEN is_active = 1 THEN 1 ELSE 0 END) as active,
-        SUM(CASE WHEN is_active = 0 THEN 1 ELSE 0 END) as inactive
+        SUM(CASE WHEN is_active = TRUE THEN 1 ELSE 0 END) as active,
+        SUM(CASE WHEN is_active = FALSE THEN 1 ELSE 0 END) as inactive
       FROM barbers
     `);
 
@@ -291,7 +291,7 @@ router.post('/', authenticate, authorize('owner', 'admin'), async (req: Request,
     await dbPool.query(
       `INSERT INTO barbers (id, user_id, full_name, phone_number, specialty, experience_years, is_active, average_rating, total_reviews)
        VALUES (?, ?, ?, ?, ?, 1, ?, 0.0, 0)`,
-      [barberId, userId, name, phone || null, specialty || 'General Cut', isActive ? 1 : 0]
+      [barberId, userId, name, phone || null, specialty || 'General Cut', Boolean(isActive)]
     );
 
     return sendSuccess(res, { id: barberId, name, phone, specialty }, 'Kapster berhasil ditambahkan', 201);
@@ -347,7 +347,7 @@ router.put('/:id', authenticate, authorize('owner', 'admin'), async (req: Reques
            specialty = COALESCE(?, specialty),
            is_active = COALESCE(?, is_active)
        WHERE id = ?`,
-      [name, phone, specialty, typeof isActive === 'boolean' ? (isActive ? 1 : 0) : null, id]
+      [name, phone, specialty, typeof isActive === 'boolean' ? isActive : null, id]
     );
 
     if (result.affectedRows === 0) {
@@ -390,8 +390,8 @@ router.delete('/:id', authenticate, authorize('owner', 'admin'), async (req: Req
       await dbPool.query('DELETE FROM barbers WHERE id = ?', [id]);
       return sendSuccess(res, { id }, `Kapster "${barbers[0].full_name}" berhasil dihapus`);
     } catch (_err) {
-      await dbPool.query('UPDATE barbers SET is_active = 0 WHERE id = ?', [id]);
-      return sendSuccess(res, { id, is_active: 0 }, `Kapster memiliki riwayat booking, status diubah menjadi Nonaktif`);
+      await dbPool.query('UPDATE barbers SET is_active = FALSE WHERE id = ?', [id]);
+      return sendSuccess(res, { id, is_active: false }, `Kapster memiliki riwayat booking, status diubah menjadi Nonaktif`);
     }
   } catch (error) {
     next(error);

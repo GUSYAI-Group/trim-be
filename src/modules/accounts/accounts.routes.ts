@@ -159,7 +159,7 @@ router.post('/', async (req: Request, res: Response, next: NextFunction) => {
       const barberId = crypto.randomUUID();
       await dbPool.query(
         `INSERT INTO barbers (id, user_id, full_name, phone_number, specialty, is_active, average_rating)
-         VALUES (?, ?, ?, ?, 'General Cut', 1, 5.0)`,
+         VALUES (?, ?, ?, ?, 'General Cut', TRUE, 5.0)`,
         [barberId, userId, displayName || email.split('@')[0], phone || null]
       );
     } else if (role === 'customer') {

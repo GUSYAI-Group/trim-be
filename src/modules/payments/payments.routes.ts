@@ -54,7 +54,7 @@ router.get('/', async (req: Request, res: Response, next: NextFunction) => {
         b.start_time,
         c.full_name as customer_name,
         br.full_name as barber_name,
-        (SELECT GROUP_CONCAT(s.name SEPARATOR ', ') 
+        (SELECT STRING_AGG(s.name, ', ') 
          FROM booking_services bs 
          JOIN services s ON s.id = bs.service_id 
          WHERE bs.booking_id = b.id) as services

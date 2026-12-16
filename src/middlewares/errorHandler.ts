@@ -17,9 +17,7 @@ export function errorHandler(
     return sendError(res, err.message, err.statusCode, err.errors);
   }
 
-  if (env.nodeEnv !== 'production') {
-    console.error('[Unhandled Error]', err);
-  }
+  console.error('[Unhandled Error]', err);
 
   return sendError(
     res,

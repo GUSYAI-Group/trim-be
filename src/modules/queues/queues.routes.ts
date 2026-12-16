@@ -2,6 +2,7 @@ import { Router, Request, Response, NextFunction } from 'express';
 import { dbPool } from '../../config/db';
 import { sendSuccess } from '../../utils/response';
 import { AppError } from '../../utils/AppError';
+import { authenticate, authorize } from '../../middlewares/auth';
 import { RowDataPacket, ResultSetHeader } from 'mysql2';
 import crypto from 'crypto';
 
@@ -33,9 +34,21 @@ const router = Router();
  *       200:
  *         description: Queue items
  */
-router.get('/', async (req: Request, res: Response, next: NextFunction) => {
+router.get('/', authenticate, async (req: Request, res: Response, next: NextFunction) => {
   try {
     const { status, date, barberId } = req.query;
+
+    let enforcedBarberId: string | undefined;
+    if (req.user?.role === 'barber') {
+      const [barberProfile] = await dbPool.query<RowDataPacket[]>(
+        'SELECT id FROM barbers WHERE user_id = ? LIMIT 1',
+        [req.user.id]
+      );
+      if (barberProfile.length === 0) {
+        return sendSuccess(res, [], 'OK', 200, { totalCount: 0 });
+      }
+      enforcedBarberId = barberProfile[0].id;
+    }
 
     let query = `
       SELECT 
@@ -53,7 +66,7 @@ router.get('/', async (req: Request, res: Response, next: NextFunction) => {
         c.phone_number as customer_phone,
         br.id as barber_id,
         br.full_name as barber_name,
-        (SELECT GROUP_CONCAT(s.name SEPARATOR ', ') 
+        (SELECT STRING_AGG(s.name, ', ') 
          FROM booking_services bs 
          JOIN services s ON s.id = bs.service_id 
          WHERE bs.booking_id = b.id) as services
@@ -75,7 +88,10 @@ router.get('/', async (req: Request, res: Response, next: NextFunction) => {
       params.push(date);
     }
 
-    if (barberId && typeof barberId === 'string' && barberId !== 'all') {
+    if (enforcedBarberId) {
+      query += ` AND b.barber_id = ?`;
+      params.push(enforcedBarberId);
+    } else if (barberId && typeof barberId === 'string' && barberId !== 'all') {
       query += ` AND b.barber_id = ?`;
       params.push(barberId);
     }
@@ -113,7 +129,7 @@ router.get('/', async (req: Request, res: Response, next: NextFunction) => {
  *       404:
  *         description: Booking not found
  */
-router.post('/check-in', async (req: Request, res: Response, next: NextFunction) => {
+router.post('/check-in', authenticate, authorize('owner', 'admin', 'manager'), async (req: Request, res: Response, next: NextFunction) => {
   const conn = await dbPool.getConnection();
   try {
     const { bookingId } = req.body;
@@ -197,7 +213,7 @@ router.post('/check-in', async (req: Request, res: Response, next: NextFunction)
  *       404:
  *         description: Queue not found
  */
-router.patch('/:id/status', async (req: Request, res: Response, next: NextFunction) => {
+router.patch('/:id/status', authenticate, authorize('owner', 'admin', 'manager'), async (req: Request, res: Response, next: NextFunction) => {
   const conn = await dbPool.getConnection();
   try {
     const { id } = req.params;
@@ -258,7 +274,7 @@ router.patch('/:id/status', async (req: Request, res: Response, next: NextFuncti
  *       404:
  *         description: Queue not found
  */
-router.delete('/:id', async (req: Request, res: Response, next: NextFunction) => {
+router.delete('/:id', authenticate, authorize('owner', 'admin', 'manager'), async (req: Request, res: Response, next: NextFunction) => {
   const conn = await dbPool.getConnection();
   try {
     const { id } = req.params;
@@ -312,7 +328,7 @@ router.delete('/:id', async (req: Request, res: Response, next: NextFunction) =>
  *       201:
  *         description: Walk-in customer registered to queue
  */
-router.post('/walk-in', async (req: Request, res: Response, next: NextFunction) => {
+router.post('/walk-in', authenticate, authorize('owner', 'admin', 'manager'), async (req: Request, res: Response, next: NextFunction) => {
   const conn = await dbPool.getConnection();
   try {
     const { customerName = 'Pelanggan Walk-in', customerPhone, barberId, serviceIds = [] } = req.body;
@@ -339,7 +355,7 @@ router.post('/walk-in', async (req: Request, res: Response, next: NextFunction) 
     // Pick default barber if not specified
     let bId = barberId;
     if (!bId || bId === 'all') {
-      const [barberRows] = await conn.query<RowDataPacket[]>('SELECT id FROM barbers WHERE is_active = 1 LIMIT 1');
+      const [barberRows] = await conn.query<RowDataPacket[]>('SELECT id FROM barbers WHERE is_active = TRUE LIMIT 1');
       bId = barberRows[0]?.id;
     }
 

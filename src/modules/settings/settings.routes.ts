@@ -63,7 +63,7 @@ router.put('/', authenticate, authorize('owner', 'admin'), async (req: Request, 
       await dbPool.query(
         `INSERT INTO store_settings (setting_key, setting_value, description)
          VALUES (?, ?, '')
-         ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)`,
+         ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value`,
         [key, String(value)]
       );
     }
