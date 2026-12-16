@@ -34,6 +34,10 @@ export function preprocessSql(sql: string): string {
     .replace(/`([a-zA-Z0-9_]+)`/g, '$1')
     // CURDATE() -> CURRENT_DATE
     .replace(/\bCURDATE\(\)/gi, 'CURRENT_DATE')
+    // CURTIME() -> LOCALTIME (matches TIME without time zone)
+    .replace(/\bCURTIME\(\)/gi, 'LOCALTIME')
+    // UUID() -> gen_random_uuid()::text
+    .replace(/\bUUID\(\)/gi, 'gen_random_uuid()::text')
     // DATE_SUB(date, INTERVAL n DAY)
     .replace(/\bDATE_SUB\s*\(\s*([^,]+)\s*,\s*INTERVAL\s+(\d+)\s+DAY\s*\)/gi, "($1 - INTERVAL '$2 DAY')")
     // SUBSTRING_INDEX(str, delim, 1) -> split_part(str, delim, 1)
@@ -106,6 +110,8 @@ async function executePgQuery<T = any>(
 }
 
 export class PgConnectionAdapter {
+  private inTransaction = false;
+
   constructor(public client: PoolClient) {}
 
   async query<T = any>(sql: string, params?: any[]): Promise<[T, any]> {
@@ -118,17 +124,25 @@ export class PgConnectionAdapter {
 
   async beginTransaction(): Promise<void> {
     await this.client.query('BEGIN');
+    this.inTransaction = true;
   }
 
   async commit(): Promise<void> {
-    await this.client.query('COMMIT');
+    if (this.inTransaction) {
+      await this.client.query('COMMIT');
+      this.inTransaction = false;
+    }
   }
 
   async rollback(): Promise<void> {
-    await this.client.query('ROLLBACK');
+    if (this.inTransaction) {
+      await this.client.query('ROLLBACK');
+      this.inTransaction = false;
+    }
   }
 
   release(): void {
+    this.inTransaction = false;
     this.client.release();
   }
 }

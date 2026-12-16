@@ -55,8 +55,8 @@ router.post('/analyze', async (req: Request, res: Response, next: NextFunction) 
       for (const s of recommendedStyles) {
         await dbPool.query(
           `INSERT INTO ai_recommendations (id, analysis_id, hairstyle_id, match_percentage)
-           VALUES (UUID(), ?, ?, ?)`,
-          [analysisId, s.id, (0.85 + Math.random() * 0.14).toFixed(2)]
+           VALUES (?, ?, ?, ?)`,
+          [crypto.randomUUID(), analysisId, s.id, (0.85 + Math.random() * 0.14).toFixed(2)]
         );
       }
     }

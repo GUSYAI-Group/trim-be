@@ -42,7 +42,7 @@ router.get('/', async (req: Request, res: Response, next: NextFunction) => {
     const params: any[] = [];
 
     if (search && typeof search === 'string' && search.trim() !== '') {
-      query += ` AND name LIKE ?`;
+      query += ` AND name ILIKE ?`;
       params.push(`%${search.trim()}%`);
     }
 
@@ -194,19 +194,29 @@ router.get('/:id', async (req: Request, res: Response, next: NextFunction) => {
  *       400:
  *         description: Validation error
  */
-router.post('/', authenticate, authorize('owner', 'admin'), async (req: Request, res: Response, next: NextFunction) => {
+router.post('/', authenticate, authorize('owner', 'admin', 'manager'), async (req: Request, res: Response, next: NextFunction) => {
   try {
     const { name, category = 'Potong rambut', duration = 30, price = 0, isActive = true } = req.body;
-    if (!name) throw new AppError('Nama layanan wajib diisi', 400);
+    const cleanName = typeof name === 'string' ? name.trim() : '';
+    if (!cleanName) throw new AppError('Nama layanan wajib diisi', 400);
+
+    const parsedDuration = Number(duration);
+    const parsedPrice = Number(price);
+    if (!Number.isFinite(parsedDuration) || parsedDuration <= 0) {
+      throw new AppError('Durasi layanan harus berupa angka positif', 400);
+    }
+    if (!Number.isFinite(parsedPrice) || parsedPrice < 0) {
+      throw new AppError('Harga layanan harus berupa angka valid >= 0', 400);
+    }
 
     const serviceId = crypto.randomUUID();
     await dbPool.query(
       `INSERT INTO services (id, name, category, duration_minutes, price, is_active)
        VALUES (?, ?, ?, ?, ?, ?)`,
-      [serviceId, name, category, duration, price, Boolean(isActive)]
+      [serviceId, cleanName, (typeof category === 'string' && category.trim()) || 'Potong rambut', Math.round(parsedDuration), parsedPrice, Boolean(isActive)]
     );
 
-    return sendSuccess(res, { id: serviceId, name, price }, 'Layanan berhasil dibuat', 201);
+    return sendSuccess(res, { id: serviceId, name: cleanName, price: parsedPrice }, 'Layanan berhasil dibuat', 201);
   } catch (error) {
     next(error);
   }
@@ -249,10 +259,29 @@ router.post('/', authenticate, authorize('owner', 'admin'), async (req: Request,
  *       404:
  *         description: Service not found
  */
-router.put('/:id', authenticate, authorize('owner', 'admin'), async (req: Request, res: Response, next: NextFunction) => {
+router.put('/:id', authenticate, authorize('owner', 'admin', 'manager'), async (req: Request, res: Response, next: NextFunction) => {
   try {
     const { id } = req.params;
     const { name, category, duration, price, isActive } = req.body;
+
+    const cleanName = typeof name === 'string' && name.trim() !== '' ? name.trim() : null;
+    const cleanCategory = typeof category === 'string' && category.trim() !== '' ? category.trim() : null;
+
+    let parsedDuration: number | null = null;
+    if (duration !== undefined && duration !== null && duration !== '') {
+      parsedDuration = Math.round(Number(duration));
+      if (!Number.isFinite(parsedDuration) || parsedDuration <= 0) {
+        throw new AppError('Durasi layanan harus berupa angka positif', 400);
+      }
+    }
+
+    let parsedPrice: number | null = null;
+    if (price !== undefined && price !== null && price !== '') {
+      parsedPrice = Number(price);
+      if (!Number.isFinite(parsedPrice) || parsedPrice < 0) {
+        throw new AppError('Harga layanan harus berupa angka valid >= 0', 400);
+      }
+    }
 
     const [resHeader] = await dbPool.query<ResultSetHeader>(
       `UPDATE services
@@ -262,7 +291,7 @@ router.put('/:id', authenticate, authorize('owner', 'admin'), async (req: Reques
            price = COALESCE(?, price),
            is_active = COALESCE(?, is_active)
        WHERE id = ?`,
-      [name, category, duration, price, typeof isActive === 'boolean' ? isActive : null, id]
+      [cleanName, cleanCategory, parsedDuration, parsedPrice, typeof isActive === 'boolean' ? isActive : null, id]
     );
 
     if (resHeader.affectedRows === 0) throw new AppError('Layanan tidak ditemukan', 404);
@@ -290,7 +319,7 @@ router.put('/:id', authenticate, authorize('owner', 'admin'), async (req: Reques
  *       200:
  *         description: Service deleted or deactivated successfully
  */
-router.delete('/:id', authenticate, authorize('owner', 'admin'), async (req: Request, res: Response, next: NextFunction) => {
+router.delete('/:id', authenticate, authorize('owner', 'admin', 'manager'), async (req: Request, res: Response, next: NextFunction) => {
   try {
     const { id } = req.params;
 

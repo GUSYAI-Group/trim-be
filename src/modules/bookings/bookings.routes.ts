@@ -2,6 +2,7 @@ import { Router, Request, Response, NextFunction } from 'express';
 import { dbPool } from '../../config/db';
 import { sendSuccess } from '../../utils/response';
 import { AppError } from '../../utils/AppError';
+import { authenticate, authorize } from '../../middlewares/auth';
 import { RowDataPacket } from 'mysql2';
 import crypto from 'crypto';
 
@@ -133,12 +134,18 @@ router.post('/', async (req: Request, res: Response, next: NextFunction) => {
       const [custRows] = await conn.query<RowDataPacket[]>('SELECT id FROM customers LIMIT 1');
       cId = custRows[0]?.id;
     }
+    if (!cId) {
+      throw new AppError('Pelanggan tidak ditemukan di database', 400);
+    }
 
-    // Calculate total price & duration from services
+    // Calculate total price & duration from services (PostgreSQL ANY(?::text[]))
     const [services] = await conn.query<RowDataPacket[]>(
-      'SELECT id, price, duration_minutes FROM services WHERE id IN (?)',
+      'SELECT id, price, duration_minutes FROM services WHERE id = ANY(?::text[])',
       [serviceIds]
     );
+    if (services.length === 0) {
+      throw new AppError('Layanan yang dipilih tidak ditemukan', 400);
+    }
 
     let totalPrice = 0;
     let totalDuration = 0;
@@ -166,8 +173,8 @@ router.post('/', async (req: Request, res: Response, next: NextFunction) => {
     for (const s of services) {
       await conn.query(
         `INSERT INTO booking_services (id, booking_id, service_id, price_at_booking)
-         VALUES (UUID(), ?, ?, ?)`,
-        [bookingId, s.id, s.price]
+         VALUES (?, ?, ?, ?)`,
+        [crypto.randomUUID(), bookingId, s.id, s.price]
       );
     }
 
@@ -213,11 +220,16 @@ router.post('/', async (req: Request, res: Response, next: NextFunction) => {
  *       404:
  *         description: Booking not found
  */
-router.patch('/:id/status', async (req: Request, res: Response, next: NextFunction) => {
+router.patch('/:id/status', authenticate, authorize('owner', 'admin', 'manager'), async (req: Request, res: Response, next: NextFunction) => {
   try {
     const { id } = req.params;
     const { status } = req.body;
     if (!status) throw new AppError('status wajib diisi', 400);
+
+    const allowedStatuses = ['pending', 'confirmed', 'checked_in', 'in_queue', 'in_service', 'completed', 'cancelled', 'no_show'];
+    if (!allowedStatuses.includes(status)) {
+      throw new AppError('Status booking tidak valid', 400);
+    }
 
     const [result]: any = await dbPool.query(
       'UPDATE bookings SET status = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?',

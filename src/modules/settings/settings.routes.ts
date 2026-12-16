@@ -2,6 +2,7 @@ import { Router, Request, Response, NextFunction } from 'express';
 import { dbPool } from '../../config/db';
 import { sendSuccess } from '../../utils/response';
 import { RowDataPacket } from 'mysql2';
+import { AppError } from '../../utils/AppError';
 import { authenticate, authorize } from '../../middlewares/auth';
 
 const router = Router();
@@ -56,9 +57,12 @@ router.get('/', async (_req: Request, res: Response, next: NextFunction) => {
  *       200:
  *         description: Settings updated successfully
  */
-router.put('/', authenticate, authorize('owner', 'admin'), async (req: Request, res: Response, next: NextFunction) => {
+router.put('/', authenticate, authorize('owner', 'admin', 'manager'), async (req: Request, res: Response, next: NextFunction) => {
   try {
     const updates = req.body; // { key: value }
+    if (!updates || typeof updates !== 'object' || Array.isArray(updates)) {
+      throw new AppError('Body pengaturan harus berupa object key-value', 400);
+    }
     for (const [key, value] of Object.entries(updates)) {
       await dbPool.query(
         `INSERT INTO store_settings (setting_key, setting_value, description)

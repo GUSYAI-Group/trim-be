@@ -2,6 +2,7 @@ import { Router, Request, Response, NextFunction } from 'express';
 import { dbPool } from '../../config/db';
 import { sendSuccess } from '../../utils/response';
 import { AppError } from '../../utils/AppError';
+import { authenticate, authorize } from '../../middlewares/auth';
 import { RowDataPacket } from 'mysql2';
 import crypto from 'crypto';
 
@@ -67,7 +68,7 @@ router.get('/', async (req: Request, res: Response, next: NextFunction) => {
     const params: any[] = [];
 
     if (search && typeof search === 'string' && search.trim() !== '') {
-      query += ` AND (p.id LIKE ? OR p.qris_reference_id LIKE ? OR c.full_name LIKE ?)`;
+      query += ` AND (p.id ILIKE ? OR p.qris_reference_id ILIKE ? OR c.full_name ILIKE ?)`;
       const term = `%${search.trim()}%`;
       params.push(term, term, term);
     }
@@ -218,6 +219,50 @@ router.post('/create-qris', async (req: Request, res: Response, next: NextFuncti
     const [bRows] = await dbPool.query<RowDataPacket[]>('SELECT total_price FROM bookings WHERE id = ?', [bookingId]);
     if (bRows.length === 0) throw new AppError('Booking tidak ditemukan', 404);
 
+    const [existingPay] = await dbPool.query<RowDataPacket[]>(
+      'SELECT id, qris_reference_id, amount, status, expires_at FROM payments WHERE booking_id = ? LIMIT 1',
+      [bookingId]
+    );
+    if (existingPay.length > 0) {
+      const existing = existingPay[0];
+      if (existing.status === 'paid') {
+        throw new AppError('Booking ini sudah dibayar lunas', 400);
+      }
+      if (existing.status === 'pending') {
+        return sendSuccess(
+          res,
+          {
+            paymentId: existing.id,
+            qrisReferenceId: existing.qris_reference_id,
+            amount: Number(existing.amount || 0),
+            status: 'pending',
+            expiresAt: new Date(existing.expires_at).toISOString(),
+            qrString: `00020101021226600016ID.CO.PAKKASIR0118${existing.qris_reference_id}5204581253033605802ID5916TRIM BARBERSHOP6007SURABAYA6304ABCD`,
+          },
+          'QRIS aktif sudah tersedia'
+        );
+      }
+      const qrisRef = `PAKKASIR-QR-${Date.now().toString(36).toUpperCase()}`;
+      const expiresAt = new Date(Date.now() + 15 * 60 * 1000);
+      await dbPool.query(
+        `UPDATE payments SET payment_method = 'QRIS', qris_reference_id = ?, status = 'pending', expires_at = ? WHERE id = ?`,
+        [qrisRef, expiresAt, existing.id]
+      );
+      return sendSuccess(
+        res,
+        {
+          paymentId: existing.id,
+          qrisReferenceId: qrisRef,
+          amount: Number(existing.amount || 0),
+          status: 'pending',
+          expiresAt: expiresAt.toISOString(),
+          qrString: `00020101021226600016ID.CO.PAKKASIR0118${qrisRef}5204581253033605802ID5916TRIM BARBERSHOP6007SURABAYA6304ABCD`,
+        },
+        'QRIS berhasil dibuat ulang (berlaku 15 menit)',
+        201
+      );
+    }
+
     const amount = Number(bRows[0].total_price || 50000);
     const paymentId = crypto.randomUUID();
     const qrisRef = `PAKKASIR-QR-${Date.now().toString(36).toUpperCase()}`;
@@ -335,16 +380,20 @@ router.post('/webhook', async (req: Request, res: Response, next: NextFunction) 
  *       404:
  *         description: Payment not found
  */
-router.patch('/:id/pay', async (req: Request, res: Response, next: NextFunction) => {
+router.patch('/:id/pay', authenticate, authorize('owner', 'admin', 'manager'), async (req: Request, res: Response, next: NextFunction) => {
   const conn = await dbPool.getConnection();
   try {
     const { id } = req.params;
     const { paymentMethod = 'cash' } = req.body;
+    const normalizedMethod =
+      typeof paymentMethod === 'string' && paymentMethod.trim() !== ''
+        ? paymentMethod.trim().toUpperCase()
+        : 'CASH';
 
     await conn.beginTransaction();
 
     const [pRows] = await conn.query<RowDataPacket[]>(
-      'SELECT id, booking_id, amount, status FROM payments WHERE id = ? OR qris_reference_id = ? OR id LIKE ? LIMIT 1',
+      'SELECT id, booking_id, amount, status FROM payments WHERE id = ? OR qris_reference_id = ? OR id ILIKE ? LIMIT 1 FOR UPDATE',
       [id, id, `%${id}%`]
     );
 
@@ -358,9 +407,9 @@ router.patch('/:id/pay', async (req: Request, res: Response, next: NextFunction)
 
     await conn.query(
       `UPDATE payments 
-       SET status = 'paid', paid_at = ? 
+       SET status = 'paid', payment_method = ?, paid_at = ? 
        WHERE id = ?`,
-      [now, payment.id]
+      [normalizedMethod, now, payment.id]
     );
 
     // Update booking status to completed

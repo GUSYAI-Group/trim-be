@@ -53,7 +53,7 @@ router.get('/', async (req: Request, res: Response, next: NextFunction) => {
     const params: any[] = [];
 
     if (search && typeof search === 'string' && search.trim() !== '') {
-      query += ` AND name LIKE ?`;
+      query += ` AND name ILIKE ?`;
       params.push(`%${search.trim()}%`);
     }
 
@@ -173,19 +173,33 @@ router.get('/', async (req: Request, res: Response, next: NextFunction) => {
  *       400:
  *         description: Validation error
  */
-router.post('/', authenticate, authorize('owner', 'admin'), async (req: Request, res: Response, next: NextFunction) => {
+router.post('/', authenticate, authorize('owner', 'admin', 'manager'), async (req: Request, res: Response, next: NextFunction) => {
   try {
     const { name, category = 'Styling', price = 0, stock = 0, minStock = 5, isActive = true } = req.body;
-    if (!name) throw new AppError('Nama produk wajib diisi', 400);
+    const cleanName = typeof name === 'string' ? name.trim() : '';
+    if (!cleanName) throw new AppError('Nama produk wajib diisi', 400);
+
+    const parsedPrice = Number(price);
+    const parsedStock = Math.round(Number(stock));
+    const parsedMinStock = Math.round(Number(minStock));
+    if (!Number.isFinite(parsedPrice) || parsedPrice < 0) {
+      throw new AppError('Harga produk harus berupa angka >= 0', 400);
+    }
+    if (!Number.isFinite(parsedStock) || parsedStock < 0) {
+      throw new AppError('Stok produk harus berupa bilangan bulat >= 0', 400);
+    }
+    if (!Number.isFinite(parsedMinStock) || parsedMinStock < 0) {
+      throw new AppError('Ambang batas stok harus berupa bilangan bulat >= 0', 400);
+    }
 
     const productId = crypto.randomUUID();
     await dbPool.query(
       `INSERT INTO products (id, name, category, unit_price, stock_quantity, minimum_stock_alert, is_active)
        VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      [productId, name, category, price, stock, minStock, Boolean(isActive)]
+      [productId, cleanName, (typeof category === 'string' && category.trim()) || 'Styling', parsedPrice, parsedStock, parsedMinStock, Boolean(isActive)]
     );
 
-    return sendSuccess(res, { id: productId, name }, 'Produk berhasil ditambahkan', 201);
+    return sendSuccess(res, { id: productId, name: cleanName }, 'Produk berhasil ditambahkan', 201);
   } catch (error) {
     next(error);
   }
@@ -217,7 +231,7 @@ router.get('/:id', async (req: Request, res: Response, next: NextFunction) => {
       `SELECT id, name, category, stock_quantity as stock, minimum_stock_alert as minStock,
               unit_price as price, is_active, created_at, updated_at
        FROM products
-       WHERE id = ? OR id LIKE ? OR LOWER(REPLACE(name, ' ', '-')) = LOWER(?)
+       WHERE id = ? OR id ILIKE ? OR LOWER(REPLACE(name, ' ', '-')) = LOWER(?)
        LIMIT 1`,
       [id, `%${id.replace(/^PRD-/i, '')}%`, id]
     );
@@ -291,17 +305,44 @@ router.get('/:id', async (req: Request, res: Response, next: NextFunction) => {
  *       404:
  *         description: Product not found
  */
-router.put('/:id', authenticate, authorize('owner', 'admin'), async (req: Request, res: Response, next: NextFunction) => {
+router.put('/:id', authenticate, authorize('owner', 'admin', 'manager'), async (req: Request, res: Response, next: NextFunction) => {
   try {
     const { id } = req.params;
     const { name, category, price, stock, minStock, isActive } = req.body;
 
     const [findRows] = await dbPool.query<RowDataPacket[]>(
-      'SELECT id FROM products WHERE id = ? OR id LIKE ? OR LOWER(REPLACE(name, \' \', \'-\')) = LOWER(?)',
+      'SELECT id FROM products WHERE id = ? OR id ILIKE ? OR LOWER(REPLACE(name, \' \', \'-\')) = LOWER(?)',
       [id, `%${id.replace(/^PRD-/i, '')}%`, id]
     );
     if (findRows.length === 0) throw new AppError('Produk tidak ditemukan', 404);
     const actualId = findRows[0].id;
+
+    const cleanName = typeof name === 'string' && name.trim() !== '' ? name.trim() : null;
+    const cleanCategory = typeof category === 'string' && category.trim() !== '' ? category.trim() : null;
+
+    let parsedPrice: number | null = null;
+    if (price !== undefined && price !== null && price !== '') {
+      parsedPrice = Number(price);
+      if (!Number.isFinite(parsedPrice) || parsedPrice < 0) {
+        throw new AppError('Harga produk harus berupa angka >= 0', 400);
+      }
+    }
+
+    let parsedStock: number | null = null;
+    if (stock !== undefined && stock !== null && stock !== '') {
+      parsedStock = Math.round(Number(stock));
+      if (!Number.isFinite(parsedStock) || parsedStock < 0) {
+        throw new AppError('Stok produk harus berupa bilangan bulat >= 0', 400);
+      }
+    }
+
+    let parsedMinStock: number | null = null;
+    if (minStock !== undefined && minStock !== null && minStock !== '') {
+      parsedMinStock = Math.round(Number(minStock));
+      if (!Number.isFinite(parsedMinStock) || parsedMinStock < 0) {
+        throw new AppError('Ambang batas stok harus berupa bilangan bulat >= 0', 400);
+      }
+    }
 
     await dbPool.query(
       `UPDATE products
@@ -313,11 +354,11 @@ router.put('/:id', authenticate, authorize('owner', 'admin'), async (req: Reques
            is_active = COALESCE(?, is_active)
        WHERE id = ?`,
       [
-        name,
-        category,
-        price !== undefined ? Number(price) : null,
-        stock !== undefined ? Number(stock) : null,
-        minStock !== undefined ? Number(minStock) : null,
+        cleanName,
+        cleanCategory,
+        parsedPrice,
+        parsedStock,
+        parsedMinStock,
         typeof isActive === 'boolean' ? isActive : null,
         actualId,
       ]
@@ -358,13 +399,13 @@ router.put('/:id', authenticate, authorize('owner', 'admin'), async (req: Reques
  *       404:
  *         description: Product not found
  */
-router.patch('/:id/status', authenticate, authorize('owner', 'admin'), async (req: Request, res: Response, next: NextFunction) => {
+router.patch('/:id/status', authenticate, authorize('owner', 'admin', 'manager'), async (req: Request, res: Response, next: NextFunction) => {
   try {
     const { id } = req.params;
     const { isActive } = req.body;
 
     const [findRows] = await dbPool.query<RowDataPacket[]>(
-      'SELECT id, is_active FROM products WHERE id = ? OR id LIKE ? OR LOWER(REPLACE(name, \' \', \'-\')) = LOWER(?)',
+      'SELECT id, is_active FROM products WHERE id = ? OR id ILIKE ? OR LOWER(REPLACE(name, \' \', \'-\')) = LOWER(?)',
       [id, `%${id.replace(/^PRD-/i, '')}%`, id]
     );
     if (findRows.length === 0) throw new AppError('Produk tidak ditemukan', 404);
@@ -400,11 +441,11 @@ router.patch('/:id/status', authenticate, authorize('owner', 'admin'), async (re
  *       404:
  *         description: Product not found
  */
-router.delete('/:id', authenticate, authorize('owner', 'admin'), async (req: Request, res: Response, next: NextFunction) => {
+router.delete('/:id', authenticate, authorize('owner', 'admin', 'manager'), async (req: Request, res: Response, next: NextFunction) => {
   try {
     const { id } = req.params;
     const [findRows] = await dbPool.query<RowDataPacket[]>(
-      'SELECT id, name FROM products WHERE id = ? OR id LIKE ? OR LOWER(REPLACE(name, \' \', \'-\')) = LOWER(?)',
+      'SELECT id, name FROM products WHERE id = ? OR id ILIKE ? OR LOWER(REPLACE(name, \' \', \'-\')) = LOWER(?)',
       [id, `%${id.replace(/^PRD-/i, '')}%`, id]
     );
     if (findRows.length === 0) throw new AppError('Produk tidak ditemukan', 404);
@@ -462,7 +503,7 @@ router.delete('/:id', authenticate, authorize('owner', 'admin'), async (req: Req
  *       404:
  *         description: Product not found
  */
-router.post('/:id/adjust-stock', authenticate, authorize('owner', 'admin'), async (req: Request, res: Response, next: NextFunction) => {
+router.post('/:id/adjust-stock', authenticate, authorize('owner', 'admin', 'manager'), async (req: Request, res: Response, next: NextFunction) => {
   const conn = await dbPool.getConnection();
   try {
     const { id } = req.params;
@@ -471,15 +512,15 @@ router.post('/:id/adjust-stock', authenticate, authorize('owner', 'admin'), asyn
     if (!type || !['stock_in', 'stock_out', 'adjustment'].includes(type)) {
       throw new AppError('Tipe penyesuaian harus stock_in, stock_out, atau adjustment', 400);
     }
-    const qty = Number(quantity);
-    if (isNaN(qty) || qty < 0) {
+    const qty = Math.round(Number(quantity));
+    if (!Number.isFinite(qty) || qty < 0) {
       throw new AppError('Jumlah quantity harus berupa angka valid >= 0', 400);
     }
 
     await conn.beginTransaction();
 
     const [findRows] = await conn.query<RowDataPacket[]>(
-      'SELECT id, name, stock_quantity FROM products WHERE id = ? OR id LIKE ? OR LOWER(REPLACE(name, " ", "-")) = LOWER(?) FOR UPDATE',
+      'SELECT id, name, stock_quantity FROM products WHERE id = ? OR id ILIKE ? OR LOWER(REPLACE(name, \' \', \'-\')) = LOWER(?) FOR UPDATE',
       [id, `%${id.replace(/^PRD-/i, '')}%`, id]
     );
     if (findRows.length === 0) {
@@ -509,9 +550,9 @@ router.post('/:id/adjust-stock', authenticate, authorize('owner', 'admin'), asyn
 
     const txId = crypto.randomUUID();
     await conn.query(
-      `INSERT INTO inventory_transactions (id, product_id, transaction_type, quantity, notes, created_at)
-       VALUES (?, ?, ?, ?, ?, NOW())`,
-      [txId, product.id, type, Math.abs(delta), notes || `Penyesuaian stok (${type})`]
+      `INSERT INTO inventory_transactions (id, product_id, transaction_type, quantity, notes, created_by_user_id, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, NOW())`,
+      [txId, product.id, type, Math.abs(delta), notes || `Penyesuaian stok (${type})`, req.user?.id || null]
     );
 
     await conn.commit();

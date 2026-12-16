@@ -104,11 +104,31 @@ router.post('/', async (req: Request, res: Response, next: NextFunction) => {
       throw new AppError('bookingId, barberId, dan ratingBarber wajib diisi', 400);
     }
 
+    let actualCustomerId = customerId;
+    if (!actualCustomerId) {
+      const [bRows] = await dbPool.query<RowDataPacket[]>(
+        'SELECT customer_id FROM bookings WHERE id = ? LIMIT 1',
+        [bookingId]
+      );
+      if (bRows.length === 0) {
+        throw new AppError('Booking tidak ditemukan', 404);
+      }
+      actualCustomerId = bRows[0].customer_id;
+    }
+
+    const [existingReview] = await dbPool.query<RowDataPacket[]>(
+      'SELECT id FROM reviews WHERE booking_id = ? LIMIT 1',
+      [bookingId]
+    );
+    if (existingReview.length > 0) {
+      throw new AppError('Booking ini sudah memiliki ulasan', 400);
+    }
+
     const reviewId = crypto.randomUUID();
     await dbPool.query(
       `INSERT INTO reviews (id, booking_id, customer_id, barber_id, rating_barber, rating_service, review_text)
        VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      [reviewId, bookingId, customerId || null, barberId, ratingBarber, ratingService || ratingBarber, reviewText || '']
+      [reviewId, bookingId, actualCustomerId, barberId, ratingBarber, ratingService || ratingBarber, reviewText || '']
     );
 
     // Update average rating on barber profile

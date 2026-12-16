@@ -55,12 +55,12 @@ router.post('/login', async (req: Request, res: Response, next: NextFunction) =>
     const { email, password } = parse.data;
 
     const [rows] = await dbPool.query<RowDataPacket[]>(
-      `SELECT u.id, u.email, u.password_hash, u.role,
+      `SELECT u.id, u.email, u.password_hash, u.role, u.is_active,
               c.full_name as customer_name, b.full_name as barber_name
        FROM users u
        LEFT JOIN customers c ON c.user_id = u.id
        LEFT JOIN barbers b ON b.user_id = u.id
-       WHERE u.email = ? LIMIT 1`,
+       WHERE LOWER(u.email) = LOWER(?) LIMIT 1`,
       [email]
     );
 
@@ -69,6 +69,9 @@ router.post('/login', async (req: Request, res: Response, next: NextFunction) =>
     }
 
     const user = rows[0];
+    if (user.is_active === false) {
+      throw new AppError('Akun Anda sedang dinonaktifkan. Hubungi Owner.', 403);
+    }
     const passwordMatch = await bcrypt.compare(password, user.password_hash);
     if (!passwordMatch) {
       throw new AppError('Invalid email or password', 401);
@@ -187,13 +190,21 @@ router.put('/profile', authenticate, async (req: Request, res: Response, next: N
   try {
     const { name, phone } = req.body;
     const userId = req.user!.id;
+    const cleanName = typeof name === 'string' && name.trim() !== '' ? name.trim() : null;
+    const cleanPhone = typeof phone === 'string' && phone.trim() !== '' && phone.trim() !== '-' ? phone.trim() : null;
 
-    if (name || phone) {
-      await dbPool.query('UPDATE barbers SET full_name = COALESCE(?, full_name), phone_number = COALESCE(?, phone_number) WHERE user_id = ?', [name || null, phone || null, userId]);
-      await dbPool.query('UPDATE customers SET full_name = COALESCE(?, full_name), phone_number = COALESCE(?, phone_number) WHERE user_id = ?', [name || null, phone || null, userId]);
+    if (cleanName || cleanPhone) {
+      await dbPool.query(
+        'UPDATE barbers SET full_name = COALESCE(?, full_name), phone_number = COALESCE(?, phone_number) WHERE user_id = ?',
+        [cleanName, cleanPhone, userId]
+      );
+      await dbPool.query(
+        'UPDATE customers SET full_name = COALESCE(?, full_name), phone_number = COALESCE(?, phone_number) WHERE user_id = ?',
+        [cleanName, cleanPhone, userId]
+      );
     }
 
-    return sendSuccess(res, { id: userId, name, phone }, 'Profil berhasil diperbarui');
+    return sendSuccess(res, { id: userId, name: cleanName || name, phone: cleanPhone || phone }, 'Profil berhasil diperbarui');
   } catch (error) {
     next(error);
   }

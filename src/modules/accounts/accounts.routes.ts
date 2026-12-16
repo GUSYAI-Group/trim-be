@@ -45,6 +45,7 @@ router.get('/', async (req: Request, res: Response, next: NextFunction) => {
         u.id,
         u.email,
         u.role,
+        u.is_active,
         u.created_at,
         u.updated_at,
         COALESCE(c.full_name, b.full_name, SUBSTRING_INDEX(u.email, '@', 1)) as display_name
@@ -61,7 +62,7 @@ router.get('/', async (req: Request, res: Response, next: NextFunction) => {
     }
 
     if (search && typeof search === 'string' && search.trim() !== '') {
-      query += ` AND (u.email LIKE ? OR c.full_name LIKE ? OR b.full_name LIKE ?)`;
+      query += ` AND (u.email ILIKE ? OR c.full_name ILIKE ? OR b.full_name ILIKE ?)`;
       const term = `%${search.trim()}%`;
       params.push(term, term, term);
     }
@@ -87,8 +88,9 @@ router.get('/', async (req: Request, res: Response, next: NextFunction) => {
         displayName: name,
         initials,
         role: u.role,
-        createdAt: u.created_at,
-        updatedAt: u.updated_at,
+        isActive: Boolean(u.is_active),
+        createdAt: u.created_at ? new Date(u.created_at).toLocaleDateString('id-ID', { day: 'numeric', month: 'short', year: 'numeric' }) : '-',
+        updatedAt: u.updated_at ? new Date(u.updated_at).toLocaleDateString('id-ID', { day: 'numeric', month: 'short', year: 'numeric' }) : '-',
         isOwner: u.role === 'owner',
       };
     });
@@ -140,40 +142,75 @@ router.get('/', async (req: Request, res: Response, next: NextFunction) => {
  *         description: Email already registered or invalid input
  */
 router.post('/', async (req: Request, res: Response, next: NextFunction) => {
+  const conn = await dbPool.getConnection();
   try {
     const { email, password = 'password123', role = 'barber', displayName, phone } = req.body;
-    if (!email) throw new AppError('Email wajib diisi', 400);
+    const trimmedEmail = typeof email === 'string' ? email.trim() : '';
+    if (!trimmedEmail) throw new AppError('Email wajib diisi', 400);
 
-    const [existing] = await dbPool.query<RowDataPacket[]>('SELECT id FROM users WHERE email = ?', [email]);
+    const allowedRoles = ['owner', 'manager', 'admin', 'barber', 'customer'];
+    if (!allowedRoles.includes(role)) {
+      throw new AppError('Role akun tidak valid', 400);
+    }
+
+    const [existing] = await conn.query<RowDataPacket[]>(
+      'SELECT id FROM users WHERE LOWER(email) = LOWER(?) LIMIT 1',
+      [trimmedEmail]
+    );
     if (existing.length > 0) throw new AppError('Email sudah terdaftar', 400);
 
     const userId = crypto.randomUUID();
-    const hash = await bcrypt.hash(password, 10);
+    const rawPassword = typeof password === 'string' && password.trim() !== '' ? password : 'password123';
+    const hash = await bcrypt.hash(rawPassword, 10);
+    const cleanDisplayName = (typeof displayName === 'string' && displayName.trim()) || trimmedEmail.split('@')[0];
+    const cleanPhone = typeof phone === 'string' && phone.trim() !== ''
+      ? phone.trim()
+      : `0800${crypto.randomInt(10000000, 99999999)}`;
 
-    await dbPool.query(
+    await conn.beginTransaction();
+
+    await conn.query(
       `INSERT INTO users (id, email, password_hash, role) VALUES (?, ?, ?, ?)`,
-      [userId, email, hash, role]
+      [userId, trimmedEmail, hash, role]
     );
 
     if (role === 'barber') {
+      const [dupPhone] = await conn.query<RowDataPacket[]>(
+        'SELECT id FROM barbers WHERE phone_number = ? LIMIT 1',
+        [cleanPhone]
+      );
+      if (dupPhone.length > 0) {
+        throw new AppError('Nomor telepon sudah digunakan oleh kapster lain', 400);
+      }
       const barberId = crypto.randomUUID();
-      await dbPool.query(
+      await conn.query(
         `INSERT INTO barbers (id, user_id, full_name, phone_number, specialty, is_active, average_rating)
          VALUES (?, ?, ?, ?, 'General Cut', TRUE, 5.0)`,
-        [barberId, userId, displayName || email.split('@')[0], phone || null]
+        [barberId, userId, cleanDisplayName, cleanPhone]
       );
     } else if (role === 'customer') {
+      const [dupPhone] = await conn.query<RowDataPacket[]>(
+        'SELECT id FROM customers WHERE phone_number = ? LIMIT 1',
+        [cleanPhone]
+      );
+      if (dupPhone.length > 0) {
+        throw new AppError('Nomor telepon sudah digunakan oleh pelanggan lain', 400);
+      }
       const customerId = crypto.randomUUID();
-      await dbPool.query(
+      await conn.query(
         `INSERT INTO customers (id, user_id, full_name, phone_number)
          VALUES (?, ?, ?, ?)`,
-        [customerId, userId, displayName || email.split('@')[0], phone || null]
+        [customerId, userId, cleanDisplayName, cleanPhone]
       );
     }
 
-    return sendSuccess(res, { id: userId, email, role }, 'Akun berhasil dibuat', 201);
+    await conn.commit();
+    return sendSuccess(res, { id: userId, email: trimmedEmail, role }, 'Akun berhasil dibuat', 201);
   } catch (error) {
+    await conn.rollback();
     next(error);
+  } finally {
+    conn.release();
   }
 });
 
@@ -209,7 +246,7 @@ router.get('/:id', async (req: Request, res: Response, next: NextFunction) => {
        FROM users u
        LEFT JOIN customers c ON c.user_id = u.id
        LEFT JOIN barbers b ON b.user_id = u.id
-       WHERE u.id = ? OR u.id LIKE ? OR u.email = ?
+       WHERE u.id = ? OR u.id ILIKE ? OR LOWER(u.email) = LOWER(?)
        LIMIT 1`,
       [id, `${cleanId}%`, id]
     );
@@ -232,8 +269,8 @@ router.get('/:id', async (req: Request, res: Response, next: NextFunction) => {
       initials,
       role: u.role,
       phone: u.phone,
-      createdAt: u.created_at,
-      updatedAt: u.updated_at,
+      createdAt: u.created_at ? new Date(u.created_at).toLocaleDateString('id-ID', { day: 'numeric', month: 'short', year: 'numeric' }) : '-',
+      updatedAt: u.updated_at ? new Date(u.updated_at).toLocaleDateString('id-ID', { day: 'numeric', month: 'short', year: 'numeric' }) : '-',
       isOwner: u.role === 'owner',
     });
   } catch (error) {
@@ -281,35 +318,93 @@ router.get('/:id', async (req: Request, res: Response, next: NextFunction) => {
  *         description: Account not found
  */
 router.put('/:id', async (req: Request, res: Response, next: NextFunction) => {
+  const conn = await dbPool.getConnection();
   try {
     const { id } = req.params;
     const { email, password, role, displayName, phone } = req.body;
     const cleanId = id.replace(/^user-/i, '');
 
-    const [rows] = await dbPool.query<RowDataPacket[]>('SELECT id, role FROM users WHERE id = ? OR id LIKE ? LIMIT 1', [id, `${cleanId}%`]);
+    const [rows] = await conn.query<RowDataPacket[]>(
+      'SELECT id, email, role FROM users WHERE id = ? OR id ILIKE ? LIMIT 1',
+      [id, `${cleanId}%`]
+    );
     if (rows.length === 0) throw new AppError('Akun tidak ditemukan', 404);
     const actualId = rows[0].id;
+    const currentEmail = rows[0].email;
 
-    if (email) {
-      await dbPool.query('UPDATE users SET email = ? WHERE id = ?', [email, actualId]);
+    const trimmedEmail = typeof email === 'string' && email.trim() !== '' ? email.trim() : null;
+    if (trimmedEmail) {
+      const [dupEmail] = await conn.query<RowDataPacket[]>(
+        'SELECT id FROM users WHERE LOWER(email) = LOWER(?) AND id <> ? LIMIT 1',
+        [trimmedEmail, actualId]
+      );
+      if (dupEmail.length > 0) throw new AppError('Email sudah digunakan oleh akun lain', 400);
+    }
+
+    const allowedRoles = ['owner', 'manager', 'admin', 'barber', 'customer'];
+    if (role && !allowedRoles.includes(role)) {
+      throw new AppError('Role akun tidak valid', 400);
+    }
+
+    await conn.beginTransaction();
+
+    if (trimmedEmail) {
+      await conn.query('UPDATE users SET email = ? WHERE id = ?', [trimmedEmail, actualId]);
     }
     if (role) {
-      await dbPool.query('UPDATE users SET role = ? WHERE id = ?', [role, actualId]);
+      await conn.query('UPDATE users SET role = ? WHERE id = ?', [role, actualId]);
     }
-    if (password && password.trim() !== '') {
+    if (typeof password === 'string' && password.trim() !== '') {
       const hash = await bcrypt.hash(password, 10);
-      await dbPool.query('UPDATE users SET password_hash = ? WHERE id = ?', [hash, actualId]);
+      await conn.query('UPDATE users SET password_hash = ? WHERE id = ?', [hash, actualId]);
     }
 
-    if (displayName || phone) {
-      // update barbers or customers if linked
-      await dbPool.query('UPDATE barbers SET full_name = COALESCE(?, full_name), phone_number = COALESCE(?, phone_number) WHERE user_id = ?', [displayName || null, phone || null, actualId]);
-      await dbPool.query('UPDATE customers SET full_name = COALESCE(?, full_name), phone_number = COALESCE(?, phone_number) WHERE user_id = ?', [displayName || null, phone || null, actualId]);
+    const cleanName = typeof displayName === 'string' && displayName.trim() !== '' ? displayName.trim() : null;
+    const cleanPhone = typeof phone === 'string' && phone.trim() !== '' ? phone.trim() : null;
+
+    if (cleanName || cleanPhone) {
+      await conn.query(
+        'UPDATE barbers SET full_name = COALESCE(?, full_name), phone_number = COALESCE(?, phone_number) WHERE user_id = ?',
+        [cleanName, cleanPhone, actualId]
+      );
+      await conn.query(
+        'UPDATE customers SET full_name = COALESCE(?, full_name), phone_number = COALESCE(?, phone_number) WHERE user_id = ?',
+        [cleanName, cleanPhone, actualId]
+      );
     }
 
+    // Ensure profile row exists if role switched to barber or customer
+    const targetRole = role || rows[0].role;
+    const fallbackName = cleanName || (trimmedEmail || currentEmail).split('@')[0];
+    const fallbackPhone = cleanPhone || `0800${crypto.randomInt(10000000, 99999999)}`;
+
+    if (targetRole === 'barber') {
+      const [existingBarber] = await conn.query<RowDataPacket[]>('SELECT id FROM barbers WHERE user_id = ? LIMIT 1', [actualId]);
+      if (existingBarber.length === 0) {
+        await conn.query(
+          `INSERT INTO barbers (id, user_id, full_name, phone_number, specialty, is_active, average_rating)
+           VALUES (?, ?, ?, ?, 'General Cut', TRUE, 5.0)`,
+          [crypto.randomUUID(), actualId, fallbackName, fallbackPhone]
+        );
+      }
+    } else if (targetRole === 'customer') {
+      const [existingCust] = await conn.query<RowDataPacket[]>('SELECT id FROM customers WHERE user_id = ? LIMIT 1', [actualId]);
+      if (existingCust.length === 0) {
+        await conn.query(
+          `INSERT INTO customers (id, user_id, full_name, phone_number)
+           VALUES (?, ?, ?, ?)`,
+          [crypto.randomUUID(), actualId, fallbackName, fallbackPhone]
+        );
+      }
+    }
+
+    await conn.commit();
     return sendSuccess(res, { id: actualId }, 'Akun berhasil diperbarui');
   } catch (error) {
+    await conn.rollback();
     next(error);
+  } finally {
+    conn.release();
   }
 });
 
@@ -337,9 +432,30 @@ router.put('/:id', async (req: Request, res: Response, next: NextFunction) => {
 router.delete('/:id', async (req: Request, res: Response, next: NextFunction) => {
   try {
     const { id } = req.params;
-    const [result] = await dbPool.query<ResultSetHeader>('DELETE FROM users WHERE id = ?', [id]);
-    if (result.affectedRows === 0) throw new AppError('Akun tidak ditemukan', 404);
-    return sendSuccess(res, { id }, 'Akun berhasil dihapus');
+    const cleanId = id.replace(/^user-/i, '');
+    const [rows] = await dbPool.query<RowDataPacket[]>(
+      'SELECT id, email, role FROM users WHERE id = ? OR id ILIKE ? LIMIT 1',
+      [id, `${cleanId}%`]
+    );
+    if (rows.length === 0) throw new AppError('Akun tidak ditemukan', 404);
+
+    const actualId = rows[0].id;
+    if (req.user?.id === actualId) {
+      throw new AppError('Tidak dapat menghapus akun yang sedang aktif login', 400);
+    }
+
+    try {
+      await dbPool.query<ResultSetHeader>('DELETE FROM users WHERE id = ?', [actualId]);
+      return sendSuccess(res, { id: actualId }, 'Akun berhasil dihapus');
+    } catch (_err) {
+      await dbPool.query('UPDATE users SET is_active = FALSE WHERE id = ?', [actualId]);
+      await dbPool.query('UPDATE barbers SET is_active = FALSE WHERE user_id = ?', [actualId]);
+      return sendSuccess(
+        res,
+        { id: actualId, isActive: false },
+        `Akun "${rows[0].email}" memiliki riwayat transaksi/booking, status dinonaktifkan`
+      );
+    }
   } catch (error) {
     next(error);
   }

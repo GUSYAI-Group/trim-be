@@ -56,7 +56,7 @@ router.get('/', async (req: Request, res: Response, next: NextFunction) => {
     const params: any[] = [];
 
     if (search && typeof search === 'string' && search.trim() !== '') {
-      query += ` AND (b.full_name LIKE ? OR b.phone_number LIKE ?)`;
+      query += ` AND (b.full_name ILIKE ? OR b.phone_number ILIKE ?)`;
       const term = `%${search.trim()}%`;
       params.push(term, term);
     }
@@ -269,34 +269,55 @@ router.get('/:id', async (req: Request, res: Response, next: NextFunction) => {
  *       400:
  *         description: Validation error
  */
-router.post('/', authenticate, authorize('owner', 'admin'), async (req: Request, res: Response, next: NextFunction) => {
+router.post('/', authenticate, authorize('owner', 'admin', 'manager'), async (req: Request, res: Response, next: NextFunction) => {
+  const conn = await dbPool.getConnection();
   try {
     const { name, phone, specialty, isActive = true } = req.body;
-    if (!name) {
+    const cleanNameInput = typeof name === 'string' ? name.trim() : '';
+    if (!cleanNameInput) {
       throw new AppError('Nama kapster wajib diisi', 400);
+    }
+
+    const cleanPhone =
+      typeof phone === 'string' && phone.trim() !== ''
+        ? phone.trim()
+        : `0800${crypto.randomInt(10000000, 99999999)}`;
+
+    const [dupPhone] = await conn.query<RowDataPacket[]>(
+      'SELECT id FROM barbers WHERE phone_number = ? LIMIT 1',
+      [cleanPhone]
+    );
+    if (dupPhone.length > 0) {
+      throw new AppError('Nomor telepon sudah digunakan oleh kapster lain', 400);
     }
 
     const barberId = crypto.randomUUID();
     const userId = crypto.randomUUID();
-    const cleanName = (name || 'barber').toLowerCase().replace(/[^a-z0-9]/g, '');
+    const cleanName = cleanNameInput.toLowerCase().replace(/[^a-z0-9]/g, '');
     const barberEmail = `${cleanName || 'barber'}-${Date.now().toString(36)}@trim.id`;
 
+    await conn.beginTransaction();
+
     // Create user record for auth link
-    await dbPool.query(
-      `INSERT INTO users (id, email, password_hash, role)
-       VALUES (?, ?, '$2a$12$e8yM2dK5WvA8qKqj8/5Gzeu0uXk7n0Xk8vK3/b1q7w6YdC6Vf2d2i', 'barber')`,
-      [userId, barberEmail]
+    await conn.query(
+      `INSERT INTO users (id, email, password_hash, role, is_active)
+       VALUES (?, ?, '$2a$12$e8yM2dK5WvA8qKqj8/5Gzeu0uXk7n0Xk8vK3/b1q7w6YdC6Vf2d2i', 'barber', ?)`,
+      [userId, barberEmail, Boolean(isActive)]
     );
 
-    await dbPool.query(
+    await conn.query(
       `INSERT INTO barbers (id, user_id, full_name, phone_number, specialty, experience_years, is_active, average_rating, total_reviews)
        VALUES (?, ?, ?, ?, ?, 1, ?, 0.0, 0)`,
-      [barberId, userId, name, phone || null, specialty || 'General Cut', Boolean(isActive)]
+      [barberId, userId, cleanNameInput, cleanPhone, (typeof specialty === 'string' && specialty.trim()) || 'General Cut', Boolean(isActive)]
     );
 
-    return sendSuccess(res, { id: barberId, name, phone, specialty }, 'Kapster berhasil ditambahkan', 201);
+    await conn.commit();
+    return sendSuccess(res, { id: barberId, name: cleanNameInput, phone: cleanPhone, specialty }, 'Kapster berhasil ditambahkan', 201);
   } catch (error) {
+    await conn.rollback();
     next(error);
+  } finally {
+    conn.release();
   }
 });
 
@@ -335,26 +356,50 @@ router.post('/', authenticate, authorize('owner', 'admin'), async (req: Request,
  *       404:
  *         description: Barber not found
  */
-router.put('/:id', authenticate, authorize('owner', 'admin'), async (req: Request, res: Response, next: NextFunction) => {
+router.put('/:id', authenticate, authorize('owner', 'admin', 'manager'), async (req: Request, res: Response, next: NextFunction) => {
   try {
     const { id } = req.params;
     const { name, phone, specialty, isActive } = req.body;
 
-    const [result] = await dbPool.query<ResultSetHeader>(
+    const [existing] = await dbPool.query<RowDataPacket[]>(
+      'SELECT id, user_id FROM barbers WHERE id = ? OR phone_number = ? LIMIT 1',
+      [id, id]
+    );
+    if (existing.length === 0) {
+      throw new AppError('Kapster tidak ditemukan', 404);
+    }
+    const actualId = existing[0].id;
+    const userId = existing[0].user_id;
+
+    const cleanName = typeof name === 'string' && name.trim() !== '' ? name.trim() : null;
+    const cleanPhone = typeof phone === 'string' && phone.trim() !== '' ? phone.trim() : null;
+    const cleanSpecialty = typeof specialty === 'string' && specialty.trim() !== '' ? specialty.trim() : null;
+
+    if (cleanPhone) {
+      const [dupPhone] = await dbPool.query<RowDataPacket[]>(
+        'SELECT id FROM barbers WHERE phone_number = ? AND id <> ? LIMIT 1',
+        [cleanPhone, actualId]
+      );
+      if (dupPhone.length > 0) {
+        throw new AppError('Nomor telepon sudah digunakan oleh kapster lain', 400);
+      }
+    }
+
+    await dbPool.query<ResultSetHeader>(
       `UPDATE barbers 
        SET full_name = COALESCE(?, full_name),
            phone_number = COALESCE(?, phone_number),
            specialty = COALESCE(?, specialty),
            is_active = COALESCE(?, is_active)
        WHERE id = ?`,
-      [name, phone, specialty, typeof isActive === 'boolean' ? isActive : null, id]
+      [cleanName, cleanPhone, cleanSpecialty, typeof isActive === 'boolean' ? isActive : null, actualId]
     );
 
-    if (result.affectedRows === 0) {
-      throw new AppError('Kapster tidak ditemukan', 404);
+    if (typeof isActive === 'boolean' && userId) {
+      await dbPool.query('UPDATE users SET is_active = ? WHERE id = ?', [isActive, userId]);
     }
 
-    return sendSuccess(res, { id }, 'Data kapster berhasil diperbarui');
+    return sendSuccess(res, { id: actualId }, 'Data kapster berhasil diperbarui');
   } catch (error) {
     next(error);
   }
@@ -377,21 +422,32 @@ router.put('/:id', authenticate, authorize('owner', 'admin'), async (req: Reques
  *       200:
  *         description: Barber deleted or deactivated successfully
  */
-router.delete('/:id', authenticate, authorize('owner', 'admin'), async (req: Request, res: Response, next: NextFunction) => {
+router.delete('/:id', authenticate, authorize('owner', 'admin', 'manager'), async (req: Request, res: Response, next: NextFunction) => {
   try {
     const { id } = req.params;
 
     // Check if barber exists
-    const [barbers] = await dbPool.query<RowDataPacket[]>('SELECT id, full_name FROM barbers WHERE id = ?', [id]);
+    const [barbers] = await dbPool.query<RowDataPacket[]>(
+      'SELECT id, user_id, full_name FROM barbers WHERE id = ? OR phone_number = ? LIMIT 1',
+      [id, id]
+    );
     if (barbers.length === 0) throw new AppError('Kapster tidak ditemukan', 404);
+    const actualId = barbers[0].id;
+    const linkedUserId = barbers[0].user_id;
 
     // Try deleting; if foreign key restricts (e.g. historical bookings), fallback to soft-delete
     try {
-      await dbPool.query('DELETE FROM barbers WHERE id = ?', [id]);
-      return sendSuccess(res, { id }, `Kapster "${barbers[0].full_name}" berhasil dihapus`);
+      await dbPool.query('DELETE FROM barbers WHERE id = ?', [actualId]);
+      if (linkedUserId) {
+        await dbPool.query("DELETE FROM users WHERE id = ? AND role = 'barber'", [linkedUserId]).catch(() => {});
+      }
+      return sendSuccess(res, { id: actualId }, `Kapster "${barbers[0].full_name}" berhasil dihapus`);
     } catch (_err) {
-      await dbPool.query('UPDATE barbers SET is_active = FALSE WHERE id = ?', [id]);
-      return sendSuccess(res, { id, is_active: false }, `Kapster memiliki riwayat booking, status diubah menjadi Nonaktif`);
+      await dbPool.query('UPDATE barbers SET is_active = FALSE WHERE id = ?', [actualId]);
+      if (linkedUserId) {
+        await dbPool.query('UPDATE users SET is_active = FALSE WHERE id = ?', [linkedUserId]).catch(() => {});
+      }
+      return sendSuccess(res, { id: actualId, is_active: false }, `Kapster memiliki riwayat booking, status diubah menjadi Nonaktif`);
     }
   } catch (error) {
     next(error);

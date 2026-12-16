@@ -75,7 +75,7 @@ router.get('/stats', async (_req: Request, res: Response, next: NextFunction) =>
        WHERE b.booking_date = CURDATE() 
          AND b.status = 'confirmed'
          AND q.id IS NULL
-         AND b.start_time < CURTIME()`
+         AND b.start_time < LOCALTIME`
     );
 
     // 6. Weekly Revenue (Last 7 Days Chart)
